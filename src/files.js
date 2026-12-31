@@ -83,6 +83,28 @@ function mapRows(rows) {
   }
   return result;
 }
+// Bank exports commonly separate deposits and withdrawals. Never use the balance column.
+export function bankRows(rows) {
+  const norm = v => String(cellValue(v)).normalize('NFKC').trim();
+  const dateNames = ['日付', '取引日', 'お取引日', '取引年月日', '年月日', '日付(起算日)'];
+  const inNames = ['入金', '入金額', 'お預り金額', '預入金額', 'お預かり金額'];
+  const outNames = ['出金', '出金額', 'お支払金額', '払戻金額', 'お支払い金額'];
+  const index = rows.findIndex(r => { const h = r.map(norm); return h.some(x => dateNames.includes(x)) && h.some(x => inNames.includes(x)) && h.some(x => outNames.includes(x)); });
+  if (index < 0) fail('日付・入金額・出金額の列が見つかりません。銀行のCSV形式を確認してください。');
+  const headers = rows[index].map(norm);
+  const col = names => headers.findIndex(x => names.includes(x));
+  const di = col(dateNames), ci = col(inNames), oi = col(outNames), mi = col(['摘要', '内容', '取引内容', 'メモ', 'お取引内容']);
+  const amount = v => { const s = norm(v).replace(/[,円¥\s]/g, ''); if (!s || s === '-') return 0; if (!/^\d+$/.test(s)) return NaN; return Number(s); };
+  const result = [];
+  for (let i = index + 1; i < rows.length; i++) {
+    const r = rows[i], credit = amount(r[ci]), debit = amount(r[oi]);
+    if (credit === 0 && debit === 0) continue;
+    if (!Number.isSafeInteger(credit) || !Number.isSafeInteger(debit) || (credit && debit)) fail(`銀行CSVの${i + 1}行目の入出金額を確認してください。`);
+    result.push({ date: normalizeDate(norm(r[di])), type: credit ? 'income' : 'expense', amount: credit || debit,
+      category: credit ? 'その他収入' : 'その他', memo: mi < 0 ? '' : norm(r[mi]).slice(0, 500), purpose: '要確認', rowNumber: i + 1 });
+  }
+  return result;
+}
 export function textCandidates(text) {
   if (typeof text !== 'string' || text.length > 100000) fail('本文は10万文字以内で入力してください。');
   const normalized = text.normalize('NFKC');
@@ -92,7 +114,12 @@ export function textCandidates(text) {
   const totals = lines.filter(s => /合計|総額|請求金額|お支払(?:い)?金額|ご利用金額/.test(s));
   const candidates = [];
   for (const line of (totals.length ? totals : lines)) {
-    const amounts = [...line.matchAll(/(?:[¥￥]\s*([\d,]+)|([\d,]+)\s*円)/g)];
+    let amounts = [...line.matchAll(/(?:[¥￥]\s*([\d,]+)|([\d,]+)\s*円)/g)];
+    // Receipts often print the total without a yen sign. Exclude tax/subtotal lines.
+    if (!amounts.length && /(?:^|\s)(?:合計|総額|請求金額|ご利用金額|お支払(?:い)?金額)\s*[:：]?\s*[\d,]+/.test(line) && !/小計|税抜|消費税/.test(line)) {
+      const total = line.match(/(?:合計|総額|請求金額|ご利用金額|お支払(?:い)?金額)\s*[:：]?\s*([\d,]+)/);
+      if (total) amounts = [[total[0], total[1], '']];
+    }
     for (const match of amounts) {
       const amount = Number((match[1] || match[2]).replaceAll(',', ''));
       if (amount > 0) candidates.push({ date: day, type: 'expense', category: 'その他', amount, memo: line.trim().slice(0, 300), purpose: '要確認' });
@@ -101,7 +128,7 @@ export function textCandidates(text) {
   if (!candidates.length) fail('金額を読み取れませんでした。「合計 1,200円」のような本文を確認してください。画像だけのPDFは文字認識が別途必要です。');
   return candidates;
 }
-export async function parseImport({ name, base64, text }) {
+export async function parseImport({ name, base64, text, bank = false }) {
   let rows;
   if (text !== undefined) rows = textCandidates(text);
   else {
@@ -111,7 +138,7 @@ export async function parseImport({ name, base64, text }) {
     if (/\.csv$/i.test(name)) {
       let decoded = new TextDecoder('utf-8', { fatal: false }).decode(buffer);
       if (decoded.includes('\uFFFD')) decoded = new TextDecoder('shift_jis').decode(buffer);
-      rows = mapRows(parseCSV(decoded));
+      rows = (bank ? bankRows : mapRows)(parseCSV(decoded));
     } else if (/\.xlsx$/i.test(name)) {
       // ZIP爆弾を展開前に中央ディレクトリの非圧縮サイズで制限。
       let expanded = 0, files = 0;

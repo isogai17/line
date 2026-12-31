@@ -9,6 +9,14 @@ const assets = new Map([
   ['/style.css', ['style.css', 'text/css; charset=utf-8']], ['/manifest.webmanifest', ['manifest.webmanifest', 'application/manifest+json']],
   ['/icon.svg', ['icon.svg', 'image/svg+xml']], ['/sw.js', ['sw.js', 'text/javascript; charset=utf-8']],
 ]);
+// OCR engine and language data are served from this app only; never from a CDN.
+const ocrAssets = new Map([
+  ['/ocr/tesseract.min.js', ['tesseract.js/dist/tesseract.min.js', 'text/javascript; charset=utf-8']],
+  ['/ocr/worker.min.js', ['tesseract.js/dist/worker.min.js', 'text/javascript; charset=utf-8']],
+  ['/ocr/core.js', ['tesseract.js-core/tesseract-core-lstm.wasm.js', 'text/javascript; charset=utf-8']],
+  ['/ocr/jpn.traineddata.gz', ['@tesseract.js-data/jpn/4.0.0_best_int/jpn.traineddata.gz', 'application/gzip']],
+  ['/ocr/eng.traineddata.gz', ['@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz', 'application/gzip']],
+]);
 const hash = v => createHash('sha256').update(v).digest();
 const lifetime = 7 * 24 * 60 * 60 * 1000;
 function send(res, status, value) { if (res.destroyed) return; res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(value)); }
@@ -37,12 +45,17 @@ export function createApp({ store = null, password = '', origin = '', localOnly 
     res.setHeader('cache-control', 'no-store'); res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('referrer-policy', 'no-referrer'); res.setHeader('x-frame-options', 'DENY');
     res.setHeader('permissions-policy', 'camera=(), microphone=(), geolocation=()');
-    res.setHeader('content-security-policy', "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; worker-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    res.setHeader('content-security-policy', "default-src 'self'; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' data: blob:; worker-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     if (origin.startsWith('https://')) res.setHeader('strict-transport-security', 'max-age=31536000');
     try {
       const url = new URL(req.url, `http://${req.headers.host}`); const path = url.pathname;
       if (localOnly && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return send(res, 403, { error: '接続先が許可されていません。' });
       if (req.method === 'GET' && path === '/healthz') return send(res, 200, { status: 'ok', application: 'money-book' });
+      if (req.method === 'GET' && ocrAssets.has(path)) {
+        const [file, type] = ocrAssets.get(path);
+        const body = await readFile(new URL('../node_modules/' + file, import.meta.url));
+        res.writeHead(200, { 'content-type': type }); return res.end(body);
+      }
       if (req.method === 'GET' && assets.has(path)) {
         const [file, type] = assets.get(path); const body = await readFile(new URL('../public/' + file, import.meta.url));
         res.writeHead(200, { 'content-type': type }); return res.end(body);

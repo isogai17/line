@@ -119,18 +119,53 @@ function renderCandidates(candidates) {
   $('#import-preview').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 async function preview(kind) {
-  const button = $(kind === 'file' ? '#preview-file' : '#preview-text'); button.disabled = true; $('#tools-error').textContent = '';
+  const button = $(kind === 'file' ? '#preview-file' : kind === 'bank' ? '#preview-bank' : '#preview-text'); button.disabled = true; $('#tools-error').textContent = '';
   try {
     let body;
     if (kind === 'text') body = { text: $('#mail-text').value };
     else {
-      const file = $('#import-file').files[0]; if (!file) throw new Error('ファイルを選んでください。'); if (file.size > 10 * 1024 * 1024) throw new Error('ファイルは10MB以内にしてください。');
+      const file = $(kind === 'bank' ? '#bank-file' : '#import-file').files[0]; if (!file) throw new Error('ファイルを選んでください。'); if (file.size > 10 * 1024 * 1024) throw new Error('ファイルは10MB以内にしてください。');
       const base64 = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result.split(',')[1]); reader.onerror = () => reject(new Error('ファイルを読めませんでした。')); reader.readAsDataURL(file); });
-      body = { name: file.name, base64 };
+      body = { name: file.name, base64, bank: kind === 'bank' };
     }
     const { candidates } = await api('/api/import/preview', { method: 'POST', body }); renderCandidates(candidates);
   } catch (error) { $('#tools-error').textContent = error.message; }
   finally { button.disabled = !state.config.ready; }
+}
+let ocrScript;
+function loadOCR() {
+  if (window.Tesseract) return Promise.resolve();
+  if (!ocrScript) ocrScript = new Promise((resolve, reject) => {
+    const script = document.createElement('script'); script.src = '/ocr/tesseract.min.js';
+    script.onload = resolve; script.onerror = () => { ocrScript = null; reject(new Error('読取機能を読み込めませんでした。')); }; document.head.append(script);
+  });
+  return ocrScript;
+}
+async function previewImage() {
+  const button = $('#preview-image'), status = $('#ocr-status'); let worker, bitmap;
+  button.disabled = true; $('#tools-error').textContent = ''; status.textContent = '';
+  try {
+    const file = $('#receipt-image').files[0];
+    if (!file) throw new Error('レシートの写真を選んでください。');
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024) throw new Error('JPEG・PNG・WebPの10MB以内の画像を選んでください。');
+    status.textContent = '読取機能を準備しています…';
+    bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 2400 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas'); canvas.width = Math.max(1, Math.round(bitmap.width * scale)); canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close(); bitmap = null;
+    await loadOCR();
+    worker = await window.Tesseract.createWorker('jpn+eng', 1, {
+      workerPath: '/ocr/worker.min.js', corePath: '/ocr/core.js', langPath: location.origin + '/ocr',
+      workerBlobURL: false, cacheMethod: 'none',
+      logger: m => { if (m.status === 'recognizing text') status.textContent = '端末で読み取り中… ' + Math.round(m.progress * 100) + '%'; }
+    });
+    const { data } = await worker.recognize(canvas);
+    if (!data.text?.trim()) throw new Error('文字を読み取れませんでした。明るい場所で撮り直してください。');
+    const { candidates } = await api('/api/import/preview', { method: 'POST', body: { text: data.text.slice(0, 100000) } });
+    renderCandidates(candidates); status.textContent = '候補を表示しました。原本と照合してから登録してください。';
+  } catch (error) { status.textContent = ''; $('#tools-error').textContent = error.message || '写真を読み取れませんでした。'; }
+  finally { if (bitmap) bitmap.close(); if (worker) await worker.terminate(); button.disabled = !state.config.ready; }
 }
 async function commitImport() {
   $('#commit-import').disabled = true; $('#tools-error').textContent = '';
@@ -141,7 +176,7 @@ async function commitImport() {
     });
     if (!entries.length) throw new Error('登録する明細にチェックを入れてください。');
     const result = await api('/api/import/commit', { method: 'POST', body: { entries } });
-    $('#import-preview').hidden = true; $('#candidate-rows').replaceChildren(); state.candidates = []; $('#mail-text').value = ''; $('#import-file').value = '';
+    $('#import-preview').hidden = true; $('#candidate-rows').replaceChildren(); state.candidates = []; $('#mail-text').value = ''; $('#import-file').value = ''; $('#bank-file').value = ''; $('#receipt-image').value = ''; $('#ocr-status').textContent = '';
     await load(); toast(`${result.added}件を保存しました。重複${result.skipped}件は除外しました。`);
   } catch (error) { $('#tools-error').textContent = error.message; }
   finally { $('#commit-import').disabled = false; }
@@ -193,6 +228,7 @@ $('#history-all').addEventListener('click', () => { state.allMonths = !state.all
 $('#trash-toggle').addEventListener('change', async () => { try { if ($('#trash-toggle').checked) state.trash = (await api('/api/entries?trash=1')).entries; renderHistory(); } catch (error) { toast(error.message); } });
 $('#refresh').addEventListener('click', async () => { try { await load(); toast('最新の記録を読み込みました。'); } catch (error) { toast(error.message); } });
 $('#preview-file').addEventListener('click', () => preview('file')); $('#preview-text').addEventListener('click', () => preview('text'));
+$('#preview-bank').addEventListener('click', () => preview('bank')); $('#preview-image').addEventListener('click', previewImage);
 $('#commit-import').addEventListener('click', commitImport);
 $('#close-preview').addEventListener('click', () => { $('#import-preview').hidden = true; state.candidates = []; $('#candidate-rows').replaceChildren(); });
 $('#delete-dialog').addEventListener('close', async () => {
@@ -218,7 +254,7 @@ async function boot() {
   $('#privacy-label').textContent = state.config.authRequired ? 'パスワードで保護' : 'ローカル確認用・認証なし';
   $('#setup-banner').hidden = state.config.ready; $('#local-banner').hidden = state.config.storage !== 'local';
   $('#save-entry').disabled = !state.config.ready;
-  for (const button of [$('#preview-file'), $('#preview-text'), ...$$('[data-export]')]) button.disabled = !state.config.ready;
+  for (const button of [$('#preview-file'), $('#preview-text'), $('#preview-bank'), $('#preview-image'), ...$$('[data-export]')]) button.disabled = !state.config.ready;
   $('#save-help').textContent = state.config.storage === 'cloud' ? 'クラウドへの保存完了後、ほかの端末でも確認できます。' : 'このPCのデータベースへ保存します。';
   $('#export-year').value = today().slice(0, 4); resetEntry(); showView(state.view, false);
   if (state.config.ready) await load(); else { connection('保存先の設定待ち', true); render(); }

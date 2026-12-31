@@ -11,9 +11,18 @@ import { createStore } from '../src/store.js';
 import { createApp } from '../src/app.js';
 import { readConfig } from '../src/config.js';
 import { validateEntry, summarize, validDate } from '../src/domain.js';
-import { parseCSV, parseImport, textCandidates, toCSV, toXLSX } from '../src/files.js';
+import { parseCSV, parseImport, textCandidates, bankRows, toCSV, toXLSX } from '../src/files.js';
 
 const sample = (extra = {}) => ({ id: randomUUID(), date: '2026-10-28', type: 'expense', category: '食費', amount: 1200, memo: '', ...extra });
+test('銀行CSVの入出金を残高と区別し、金額不明を拒否する', async () => {
+  const csv = '取引日,摘要,入金額,出金額,残高\n2026/10/01,給与,300000,,450000\n2026/10/02,買物,,1200,448800';
+  const rows = await parseImport({ name: 'bank.csv', base64: Buffer.from(csv).toString('base64'), bank: true });
+  assert.deepEqual(rows.map(r => [r.date, r.type, r.amount, r.memo, r.error]), [
+    ['2026-10-01', 'income', 300000, '給与', ''], ['2026-10-02', 'expense', 1200, '買物', '']]);
+  assert.throws(() => bankRows(parseCSV('日付,入金,出金\n2026/10/01,100,200')));
+  assert.throws(() => bankRows(parseCSV('日付,残高\n2026/10/01,200')));
+  assert.equal(textCandidates('2026年10月2日\n合計 1,200')[0].amount, 1200);
+});
 async function start(t, options = {}) {
   const store = options.store === null ? null : await createStore();
   const { server } = createApp({ store, logger: { error() {} }, ...options }); server.listen(0, '127.0.0.1'); await once(server, 'listening');
