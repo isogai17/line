@@ -16,6 +16,7 @@ export async function createStore({ databaseUrl = '', sqlitePath = ':memory:' } 
       await pool.query(`CREATE TABLE IF NOT EXISTS money_entries (id TEXT PRIMARY KEY, data TEXT NOT NULL,
         version INTEGER NOT NULL DEFAULT 1, deleted INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
       await pool.query('CREATE TABLE IF NOT EXISTS money_sessions (id TEXT PRIMARY KEY, auth_tag TEXT NOT NULL, expires_at BIGINT NOT NULL)');
+      await pool.query('CREATE TABLE IF NOT EXISTS money_documents (id TEXT PRIMARY KEY, entry_id TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, data TEXT NOT NULL, digest TEXT NOT NULL, created_at TEXT NOT NULL)');
     } catch (error) { await pool.end(); throw error; }
   } else {
     if (sqlitePath !== ':memory:') mkdirSync(dirname(sqlitePath), { recursive: true });
@@ -23,6 +24,7 @@ export async function createStore({ databaseUrl = '', sqlitePath = ':memory:' } 
     db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS money_entries (id TEXT PRIMARY KEY, data TEXT NOT NULL,
       version INTEGER NOT NULL DEFAULT 1, deleted INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`);
     db.exec('CREATE TABLE IF NOT EXISTS money_sessions (id TEXT PRIMARY KEY, auth_tag TEXT NOT NULL, expires_at BIGINT NOT NULL)');
+    db.exec('CREATE TABLE IF NOT EXISTS money_documents (id TEXT PRIMARY KEY, entry_id TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, data TEXT NOT NULL, digest TEXT NOT NULL, created_at TEXT NOT NULL)');
   }
   async function run(sql, values = []) {
     if (pool) { let i = 0; return (await pool.query(sql.replace(/\?/g, () => '$' + (++i)), values)).rows; }
@@ -41,6 +43,12 @@ export async function createStore({ databaseUrl = '', sqlitePath = ':memory:' } 
     async revokeSession(id) { await run('DELETE FROM money_sessions WHERE id=? RETURNING id', [id]); },
     async list({ deleted = false } = {}) { return (await run('SELECT * FROM money_entries WHERE deleted = ?', [deleted ? 1 : 0])).map(unpack).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)); },
     async get(id) { return unpack((await run('SELECT * FROM money_entries WHERE id = ?', [id]))[0]); },
+    async documents() { return run('SELECT id,entry_id,name,mime,digest,created_at FROM money_documents ORDER BY created_at DESC'); },
+    async document(id) { return (await run('SELECT * FROM money_documents WHERE id=?', [id]))[0]; },
+    async addDocument(doc) {
+      return (await run('INSERT INTO money_documents (id,entry_id,name,mime,data,digest,created_at) VALUES (?,?,?,?,?,?,?) RETURNING id,entry_id,name,mime,digest,created_at',
+        [doc.id, doc.entryId, doc.name, doc.mime, doc.data, doc.digest, new Date().toISOString()]))[0];
+    },
     async add(entry) {
       const time = new Date().toISOString();
       const inserted = await run('INSERT INTO money_entries (id,data,created_at,updated_at) VALUES (?,?,?,?) ON CONFLICT(id) DO NOTHING RETURNING *', [entry.id, JSON.stringify(entry), time, time]);

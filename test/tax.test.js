@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { businessRows, businessCSV, expenseSummary, makeGoogleFlow } from '../src/tax.js';
+import { businessRows, businessCSV, expenseSummary, suggestAccount, preflight, makeGoogleFlow } from '../src/tax.js';
+import { validateDocument } from '../src/documents.js';
 import { createApp } from '../src/app.js';
 import { createStore } from '../src/store.js';
 
@@ -13,6 +14,22 @@ const entries = [
   { id: 'd', date: '2025-01-03', type: 'expense', purpose: '事業・副業', amount: 900 },
   { id: 'e', date: '2026-01-03', type: 'expense', purpose: '事業・副業', amount: 900, deleted: true },
 ];
+test('法人を分離し、科目候補と申告前の不足を確認する', () => {
+  const corp = { id: 'corporate-1', date: '2026-03-01', type: 'expense', purpose: '法人', amount: 1200, memo: '電車代' };
+  assert.equal(suggestAccount('電車代'), '旅費交通費'); assert.equal(suggestAccount('不明'), '');
+  assert.equal(businessRows([...entries, corp], 2026, '法人').length, 1);
+  assert.equal(expenseSummary([...entries, corp], 2026, '法人').groups[0].name, '要確認');
+  assert.deepEqual(preflight([corp], 2026, '法人')[0].issues, ['科目未設定', '取引先未入力', '原本未添付']);
+  assert.ok(!preflight([corp], 2026, '法人', new Set([corp.id]))[0].issues.includes('原本未添付'));
+});
+test('原本の形式・容量を検証して保存し、元のバイトを取得できる', async t => {
+  const store = await createStore(); t.after(() => store.close());
+  const input = { entryId: 'record-123', name: '../領収書.pdf', base64: Buffer.from('%PDF-1.4 test').toString('base64') };
+  assert.throws(() => validateDocument({ ...input, base64: Buffer.from('<html>').toString('base64') }));
+  const doc = validateDocument(input); await store.addDocument(doc);
+  assert.equal((await store.documents())[0].entry_id, input.entryId);
+  assert.equal((await store.document(doc.id)).data, input.base64);
+});
 test('事業分のみ年で抽出し、按分とCSV数式対策を適用', () => {
   const rows = businessRows(entries, 2026);
   assert.equal(rows.length, 2); assert.equal(rows[0][7], 10000); assert.equal(rows[1][7], 2000);
@@ -32,7 +49,7 @@ test('Google OAuthの状態検証と新規シートへのRAW出力', async () =>
   });
   const { url, cookie } = flow.start(2026), auth = new URL(url), state = auth.searchParams.get('state');
   assert.equal(auth.searchParams.get('scope'), 'https://www.googleapis.com/auth/drive.file');
-  assert.equal(flow.verify(cookie, state), 2026);
+  assert.deepEqual(flow.verify(cookie, state), { year: 2026, scope: '事業・副業' });
   assert.throws(() => flow.verify(cookie, 'wrong')); assert.throws(() => flow.verify(cookie + 'x', state));
   assert.equal(await flow.exportSheet('code', 2026, businessRows(entries, 2026)), 'sheet_123');
   assert.equal(calls.length, 3); assert.match(calls[2][0], /valueInputOption=RAW/);

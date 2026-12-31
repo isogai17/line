@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { CATEGORIES, PURPOSES, validateEntry, summarize, fail, entryHash } from './domain.js';
 import { toCSV, toXLSX, parseImport } from './files.js';
-import { BUSINESS_ACCOUNTS, businessRows, businessCSV, expenseSummary, googleReady, makeGoogleFlow } from './tax.js';
+import { BUSINESS_ACCOUNTS, businessRows, businessCSV, expenseSummary, suggestAccount, preflight, googleReady, makeGoogleFlow } from './tax.js';
+import { validateDocument } from './documents.js';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
@@ -72,10 +73,10 @@ export function createApp({ store = null, password = '', origin = '', localOnly 
         const cookie = req.headers.cookie?.split(';').map(x => x.trim()).find(x => x.startsWith('money_google='))?.slice(13);
         oauthCookie(res, '', 0);
         try {
-          const year = google.verify(cookie, url.searchParams.get('state'));
+          const { year, scope } = google.verify(cookie, url.searchParams.get('state'));
           const code = url.searchParams.get('code');
           if (!code || !store) throw new Error('Google authorization cancelled');
-          const id = await google.exportSheet(code, year, businessRows(await store.list(), year));
+          const id = await google.exportSheet(code, year, businessRows(await store.list(), year, scope));
           res.writeHead(303, { location: '/#google-success-' + id }); return res.end();
         } catch {
           res.writeHead(303, { location: '/#google-failed' }); return res.end();
@@ -106,20 +107,48 @@ export function createApp({ store = null, password = '', origin = '', localOnly 
         writeTimes.push(now());
       }
       if (req.method === 'GET' && path === '/api/entries') return send(res, 200, { entries: await store.list({ deleted: url.searchParams.get('trash') === '1' }) });
+      if (req.method === 'GET' && path === '/api/documents') return send(res, 200, { documents: await store.documents() });
+      if (req.method === 'POST' && path === '/api/documents') {
+        const doc = validateDocument(await readJson(req, 4 * 1024 * 1024 + 4096));
+        const entry = await store.get(doc.entryId);
+        if (!entry || entry.deleted) fail('保存済みの記録を選んでください。');
+        const saved = await store.addDocument(doc);
+        return send(res, 201, { document: saved });
+      }
+      const documentMatch = path.match(/^\/api\/documents\/([\w-]{8,100})$/);
+      if (req.method === 'GET' && documentMatch) {
+        const doc = await store.document(documentMatch[1]); if (!doc) fail('原本がありません。', 404);
+        res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(doc.name) });
+        return res.end(Buffer.from(doc.data, 'base64'));
+      }
+      if (req.method === 'POST' && path === '/api/account-suggestion') {
+        const { text } = await readJson(req);
+        return send(res, 200, { suggestion: suggestAccount(String(text || '').slice(0, 1000)) });
+      }
+      if (req.method === 'GET' && path === '/api/preflight') {
+        const year = Number(url.searchParams.get('year')), scope = url.searchParams.get('scope') || '法人';
+        if (!Number.isInteger(year) || year < 1900 || year > 2199 || !['法人', '事業・副業'].includes(scope)) fail('対象年と区分を確認してください。');
+        const docs = await store.documents();
+        return send(res, 200, { issues: preflight(await store.list(), year, scope, new Set(docs.map(d => d.entry_id))) });
+      }
       if (req.method === 'POST' && path === '/api/google/start') {
-        const { year } = await readJson(req); const flow = google.start(year);
+        const { year, scope } = await readJson(req); const flow = google.start(year, scope);
         oauthCookie(res, flow.cookie); return send(res, 200, { url: flow.url });
       }
       if (req.method === 'GET' && path === '/api/tax-export') {
         const year = Number(url.searchParams.get('year'));
         if (!Number.isInteger(year) || year < 1900 || year > 2199) fail('対象年を選んでください。');
-        const body = businessCSV(businessRows(await store.list(), year));
+        const scope = url.searchParams.get('scope') || '事業・副業';
+        if (!['法人', '事業・副業'].includes(scope)) fail('区分を確認してください。');
+        const body = businessCSV(businessRows(await store.list(), year, scope));
         res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="business-${year}.csv"` }); return res.end(body);
       }
       if (req.method === 'GET' && path === '/api/tax-expenses') {
         const year = Number(url.searchParams.get('year'));
         if (!Number.isInteger(year) || year < 1900 || year > 2199) fail('対象年を選んでください。');
-        const { rows, groups } = expenseSummary(await store.list(), year);
+        const scope = url.searchParams.get('scope') || '事業・副業';
+        if (!['法人', '事業・副業'].includes(scope)) fail('区分を確認してください。');
+        const { rows, groups } = expenseSummary(await store.list(), year, scope);
         return send(res, 200, { rows, groups });
       }
       if (req.method === 'GET' && path === '/api/summary') {
@@ -138,9 +167,14 @@ export function createApp({ store = null, password = '', origin = '', localOnly 
         if (busyImport) return send(res, 429, { error: '読み取り中です。少し待ってください。' });
         busyImport = true;
         try {
-          const candidates = await parseImport(await readJson(req, 14 * 1024 * 1024));
+          const input = await readJson(req, 14 * 1024 * 1024);
+          const candidates = await parseImport(input);
           const existing = await store.list(); const hashes = new Set(existing.map(entryHash)), sources = new Set(existing.filter(e => e.sourceKey).map(e => e.sourceKey));
-          return send(res, 200, { candidates: candidates.map(e => ({ ...e, id: randomUUID(), duplicate: (e.sourceKey && sources.has(e.sourceKey)) || (!e.error && hashes.has(entryHash(e))) || false })) });
+          return send(res, 200, { candidates: candidates.map(e => {
+            const suggestion = e.type === 'expense' ? suggestAccount(input.text || e.memo) : '';
+            return { ...e, suggestion, id: randomUUID(), warning: [e.warning, suggestion ? '科目候補：' + suggestion + '（登録後に記録を編集して設定）' : ''].filter(Boolean).join(' / '),
+              duplicate: (e.sourceKey && sources.has(e.sourceKey)) || (!e.error && hashes.has(entryHash(e))) || false };
+          }) });
         } finally { busyImport = false; }
       }
       if (req.method === 'POST' && path === '/api/import/commit') {

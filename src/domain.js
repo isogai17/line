@@ -3,7 +3,7 @@ export const CATEGORIES = {
   expense: ['食費', '日用品', '家賃', '水道光熱費', '交通費', '通信費', '医療費', '交際費', '趣味・娯楽', '衣服・美容', 'その他'],
   income: ['給与', '副業', '事業売上', 'その他収入'],
 };
-export const PURPOSES = ['家計のみ', '事業・副業', '医療費資料', '要確認'];
+export const PURPOSES = ['家計のみ', '事業・副業', '医療費資料', '要確認', '法人'];
 export function fail(message, status = 400) { const e = new Error(message); e.status = status; throw e; }
 export function validDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value < '1900-01-01' || value > '2199-12-31') return false;
@@ -30,7 +30,7 @@ export function validateEntry(input, { id = input?.id || randomUUID() } = {}) {
 }
 export const entryHash = e => createHash('sha256').update(JSON.stringify([e.date, e.type, e.category, e.amount, e.memo])).digest('hex');
 export function summarize(entries, month) {
-  const rows = entries.filter(e => !e.deleted && e.date.startsWith(month));
+  const rows = entries.filter(e => !e.deleted && e.purpose !== '法人' && e.date.startsWith(month));
   const income = rows.filter(e => e.type === 'income').reduce((s, e) => s + e.amount, 0);
   const expense = rows.filter(e => e.type === 'expense').reduce((s, e) => s + e.amount, 0);
   const byCategory = new Map();

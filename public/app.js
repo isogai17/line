@@ -29,7 +29,7 @@ function showView(view, focus = true) {
   $$('[data-view]').forEach(el => { const active = el.dataset.view === view; el.classList.toggle('active', active); if (active) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current'); });
   $('#page-label').textContent = { overview: 'ホーム', entry: 'かんたん入力', tax: '売上・経費', history: '記録を見る', tools: '取込・出力' }[view];
   if (view === 'history') renderHistory();
-  if (view === 'tax' && state.config?.ready) loadReview();
+  if (view === 'tax' && state.config?.ready) { loadReview(); loadDocuments().catch(error => { $('#document-status').textContent = error.message; }); }
   if (focus) { window.scrollTo({ top: 0, behavior: 'instant' }); if (view === 'entry') $('#amount').focus({ preventScroll: true }); else if (view === 'tax') $('#business-amount').focus({ preventScroll: true }); else $('#main').focus({ preventScroll: true }); }
 }
 function businessType() { return $('#business-form input[name=business-type]:checked').value; }
@@ -40,6 +40,50 @@ function businessAccounts() {
   $('#business-rate-input').disabled = type === 'sale';
 }
 let businessID = crypto.randomUUID(), businessPending = false;
+$('#suggest-account').addEventListener('click', async () => {
+  const status = $('#suggest-status');
+  try {
+    const text = $('#business-memo').value + ' ' + $('#business-partner').value;
+    const { suggestion } = await api('/api/account-suggestion', { method: 'POST', body: { text } });
+    if (!suggestion || businessType() !== 'cost') { status.textContent = '経費を選び、内容を入力してください。候補がない場合は科目を手動で選べます。'; return; }
+    status.replaceChildren(document.createTextNode('候補：' + suggestion + ' '));
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'secondary'; button.textContent = 'この科目を使う';
+    button.onclick = () => { $('#business-account').value = suggestion; status.textContent = '候補を選択しました。内容を確認してください。'; };
+    status.append(button);
+  } catch (error) { status.textContent = error.message; }
+});
+async function loadDocuments() {
+  const select = $('#document-entry'), list = $('#document-list');
+  select.replaceChildren(new Option('記録を選択', ''), ...state.entries.map(e => new Option(e.date + ' · ' + (e.memo || e.category) + ' · ' + yen(e.amount), e.id)));
+  const { documents } = await api('/api/documents');
+  list.innerHTML = documents.map(d => `<p><a href="/api/documents/${esc(d.id)}" download>${esc(d.name)}</a> · ${esc(d.entry_id)}<small class="muted"> · ${esc(d.created_at)}</small></p>`).join('') || '<p class="small muted">原本はまだありません。</p>';
+}
+$('#document-save').addEventListener('click', async () => {
+  const button = $('#document-save'), status = $('#document-status'); button.disabled = true;
+  try {
+    const entryId = $('#document-entry').value, file = $('#document-file').files[0];
+    if (!entryId || !file || file.size > 3 * 1024 * 1024) throw new Error('記録と3MB以内のPDF・JPEG・PNGを選んでください。');
+    const base64 = await new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(r.result.split(',')[1]); r.onerror = reject; r.readAsDataURL(file); });
+    await api('/api/documents', { method: 'POST', body: { entryId, name: file.name, base64 } });
+    $('#document-file').value = ''; status.textContent = '原本を保存しました。'; await loadDocuments();
+  } catch (error) { status.textContent = error.message || '原本を保存できませんでした。'; }
+  finally { button.disabled = false; }
+});
+$('#preflight-run').addEventListener('click', async () => {
+  const status = $('#preflight-status'), list = $('#preflight-list'), button = $('#preflight-run'); button.disabled = true;
+  try {
+    const year = Number($('#review-year').value), scope = $('#business-scope').value;
+    if (!Number.isInteger(year) || year < 1900 || year > 2199) throw new Error('対象年を確認してください。');
+    const { issues } = await api('/api/preflight?year=' + year + '&scope=' + encodeURIComponent(scope));
+    status.textContent = issues.length ? issues.length + '件の記録に確認項目があります。' : '対象の不足項目は見つかりませんでした。申告内容の正しさを保証するものではありません。';
+    list.innerHTML = issues.map(e => `<div class="review-row"><div><strong>${esc(e.date)} · ${yen(e.amount)}</strong><small>${esc(e.issues.join('・'))}</small></div><button class="secondary" data-preflight-edit="${esc(e.id)}">記録を修正</button></div>`).join('');
+  } catch (error) { status.textContent = error.message; }
+  finally { button.disabled = false; }
+});
+$('#preflight-list').addEventListener('click', event => {
+  const button = event.target.closest('[data-preflight-edit]'); if (!button) return;
+  const entry = state.entries.find(e => e.id === button.dataset.preflightEdit); if (entry) editEntry(entry);
+});
 let reviewRows = [], reviewFilter = '', reviewRequest = 0;
 async function loadReview() {
   const request = ++reviewRequest, year = Number($('#review-year').value);
@@ -47,7 +91,7 @@ async function loadReview() {
   if (!Number.isInteger(year) || year < 1900 || year > 2199) { $('#review-error').textContent = '対象年を正しく入力してください。'; return; }
   $('#review-status').textContent = '読み込み中…';
   try {
-    const { rows, groups } = await api('/api/tax-expenses?year=' + year);
+    const { rows, groups } = await api('/api/tax-expenses?year=' + year + '&scope=' + encodeURIComponent($('#business-scope').value));
     if (request !== reviewRequest) return;
     reviewRows = rows; reviewFilter = '';
     $('#review-status').textContent = rows.length + '件・事業分参考額 ' + yen(groups.reduce((sum, g) => sum + g.amount, 0));
@@ -64,6 +108,7 @@ function renderReview() {
 }
 $('#review-load').addEventListener('click', loadReview);
 $('#review-year').addEventListener('change', loadReview);
+$('#business-scope').addEventListener('change', () => { loadReview(); $('#preflight-list').replaceChildren(); $('#preflight-status').textContent = ''; });
 $('#review-groups').addEventListener('click', event => {
   const button = event.target.closest('[data-review-group]'); if (!button) return;
   reviewFilter = button.dataset.reviewGroup; renderReview();
@@ -89,7 +134,7 @@ $('#business-form').addEventListener('submit', async event => {
     const sale = businessType() === 'sale', account = $('#business-custom').value.trim() || $('#business-account').value;
     const amount = Number($('#business-amount').value.normalize('NFKC').replaceAll(',', ''));
     const entry = { id: businessID, type: sale ? 'income' : 'expense', date: $('#business-date').value, amount,
-      category: sale ? '事業売上' : 'その他', purpose: '事業・副業', taxCategory: account,
+      category: sale ? '事業売上' : 'その他', purpose: $('#business-scope').value, taxCategory: account,
       businessRate: sale ? 100 : Number($('#business-rate-input').value), partner: $('#business-partner').value.trim(), memo: $('#business-memo').value.trim() };
     const { entry: saved } = await api('/api/entries', { method: 'POST', body: entry });
     state.entries = [saved, ...state.entries.filter(e => e.id !== saved.id)]; loaded = true;
@@ -107,7 +152,7 @@ function exportYear() {
 }
 $('#tax-csv').addEventListener('click', async () => {
   try {
-    const year = exportYear(), res = await fetch('/api/tax-export?year=' + year, { credentials: 'same-origin', cache: 'no-store' });
+    const year = exportYear(), scope = $('#tax-export-scope').value, res = await fetch('/api/tax-export?year=' + year + '&scope=' + encodeURIComponent(scope), { credentials: 'same-origin', cache: 'no-store' });
     if (!res.ok) throw new Error('事業帳簿を出力できませんでした。');
     const url = URL.createObjectURL(await res.blob()), a = document.createElement('a'); a.href = url; a.download = '事業帳簿_' + year + '.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 60000);
     toast('事業帳簿CSVを出力しました。');
@@ -118,8 +163,9 @@ $('#google-export').addEventListener('click', async () => {
   try {
     const year = exportYear();
     if (!state.config.googleReady) throw new Error('Google連携は未設定です。事業帳簿CSVを出力してGoogleにインポートできます。');
-    if (!confirm(year + '年の事業帳簿をGoogleに送信し、新しいシートを作成します。よろしいですか？')) return;
-    const { url } = await api('/api/google/start', { method: 'POST', body: { year } }); location.assign(url);
+    const scope = $('#tax-export-scope').value;
+    if (!confirm(year + '年の' + scope + '帳簿をGoogleに送信し、新しいシートを作成します。よろしいですか？')) return;
+    const { url } = await api('/api/google/start', { method: 'POST', body: { year, scope } }); location.assign(url);
   } catch (error) { $('#google-status').textContent = error.message; }
   finally { button.disabled = false; }
 });
@@ -148,7 +194,7 @@ function sumRows(rows) {
   return { income, expense, balance: income - expense, categories: [...categories].sort((a, b) => b[1] - a[1]) };
 }
 function render() {
-  const rows = state.entries.filter(e => e.date.startsWith(state.month));
+  const rows = state.entries.filter(e => e.purpose !== '法人' && e.date.startsWith(state.month));
   const s = sumRows(rows);
   for (const key of ['income', 'expense', 'balance']) $('#' + key).textContent = loaded ? yen(s[key]) : '—';
   $('#month-count').textContent = loaded ? `${rows.length}件の記録` : '未読み込み';

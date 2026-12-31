@@ -5,8 +5,8 @@ export const BUSINESS_ACCOUNTS = {
   sale: ['売上高', '雑収入', 'その他収入'],
   cost: ['仕入高', '外注工賃', '租税公課', '荷造運賃', '水道光熱費', '旅費交通費', '通信費', '広告宣伝費', '接待交際費', '消耗品費', '修繕費', '支払手数料', '地代家賃', '損害保険料', '新聞図書費', '会議費', '減価償却費', '給料賃金', '利子割引料', '雑費'],
 };
-export function expenseSummary(entries, year) {
-  const rows = entries.filter(e => !e.deleted && e.purpose === '事業・副業' && e.type === 'expense' && e.date.startsWith(year + '-'));
+export function expenseSummary(entries, year, scope = '事業・副業') {
+  const rows = entries.filter(e => !e.deleted && e.purpose === scope && e.type === 'expense' && e.date.startsWith(year + '-'));
   const groups = new Map();
   for (const e of rows) {
     const name = e.taxCategory?.trim() || '要確認';
@@ -15,8 +15,31 @@ export function expenseSummary(entries, year) {
   }
   return { rows, groups: [...groups.values()].sort((a, b) => (a.name === '要確認' ? -1 : b.name === '要確認' ? 1 : b.amount - a.amount)) };
 }
-export function businessRows(entries, year) {
-  return entries.filter(e => !e.deleted && e.purpose === '事業・副業' && e.date.startsWith(year + '-'))
+export function suggestAccount(text) {
+  const rules = [
+    ['旅費交通費', /電車|交通|タクシー|バス代|新幹線|乗車|航空/],
+    ['通信費', /通信|携帯|電話|インターネット|郵便|切手/],
+    ['消耗品費', /文具|事務用品|コピー用紙|消耗品|ボールペン/],
+    ['水道光熱費', /電気|ガス|水道|光熱/],
+    ['地代家賃', /家賃|賃料|事務所賃貸/],
+    ['支払手数料', /振込手数料|決済手数料|手数料/],
+    ['広告宣伝費', /広告|宣伝/], ['新聞図書費', /書籍|新聞|雑誌/],
+    ['接待交際費', /接待|贈答/], ['会議費', /会議/], ['外注工賃', /外注|業務委託/],
+  ];
+  return rules.find(([, re]) => re.test(String(text).normalize('NFKC')))?.[0] || '';
+}
+export function preflight(entries, year, scope, attachedIds = new Set()) {
+  return entries.filter(e => !e.deleted && e.purpose === scope && e.date.startsWith(year + '-')).flatMap(e => {
+    const issues = [];
+    if (!e.taxCategory || e.taxCategory === '要確認') issues.push('科目未設定');
+    if (!e.partner?.trim()) issues.push('取引先未入力');
+    if (!e.memo?.trim()) issues.push('内容未入力');
+    if (e.type === 'expense' && !attachedIds.has(e.id)) issues.push('原本未添付');
+    return issues.length ? [{ id: e.id, date: e.date, amount: e.amount, issues }] : [];
+  });
+}
+export function businessRows(entries, year, scope = '事業・副業') {
+  return entries.filter(e => !e.deleted && e.purpose === scope && e.date.startsWith(year + '-'))
     .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id))
     .map(e => {
       const rate = e.type === 'income' ? 100 : (e.businessRate ?? 100);
@@ -34,11 +57,12 @@ export function googleReady(config) {
 export function makeGoogleFlow(config, fetcher = fetch) {
   const redirect = config.origin + '/google/callback';
   const sign = s => createHmac('sha256', config.password).update('google-oauth-v1:' + s).digest('base64url');
-  function start(year) {
+  function start(year, scope = '事業・副業') {
     if (!googleReady(config)) fail('Google連携の初期設定が必要です。事業帳簿CSVも利用できます。', 503);
     if (!Number.isInteger(year) || year < 1900 || year > 2199) fail('対象年を選んでください。');
     const nonce = randomBytes(32).toString('base64url');
-    const payload = Buffer.from(JSON.stringify({ nonce, year, exp: Date.now() + 600000 })).toString('base64url');
+    if (!['法人', '事業・副業'].includes(scope)) fail('帳簿区分を確認してください。');
+    const payload = Buffer.from(JSON.stringify({ nonce, year, scope, exp: Date.now() + 600000 })).toString('base64url');
     const cookie = payload + '.' + sign(payload);
     const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
     url.search = new URLSearchParams({ client_id: config.googleClientId, redirect_uri: redirect, response_type: 'code',
@@ -51,7 +75,7 @@ export function makeGoogleFlow(config, fetcher = fetch) {
     if (!payload || !sig || extra || sig.length !== sign(payload).length || !timingSafeEqual(Buffer.from(sig), Buffer.from(sign(payload)))) fail('Google連携の確認に失敗しました。');
     let data; try { data = JSON.parse(Buffer.from(payload, 'base64url').toString()); } catch { fail('Google連携の確認に失敗しました。'); }
     if (data.nonce !== state || data.exp < Date.now() || !Number.isInteger(data.year)) fail('Google連携の期限が切れました。最初からやり直してください。');
-    return data.year;
+    return { year: data.year, scope: data.scope || '事業・副業' };
   }
   async function exportSheet(code, year, rows) {
     async function request(url, options) {
