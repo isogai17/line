@@ -202,7 +202,11 @@ export function createApp({ store = null, password = '', origin = '', localOnly 
         const format = url.searchParams.get('format'); const all = await store.list(); const entries = all.filter(e => e.date.startsWith(`${year}-`));
         let body, type;
         if (format === 'csv') { body = toCSV(entries); type = 'text/csv; charset=utf-8'; }
-        else if (format === 'xlsx') { body = await toXLSX(entries, year); type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'; }
+        else if (format === 'xlsx') {
+          const scope = url.searchParams.get('scope') || '個人';
+          if (!['個人', '法人', '事業・副業'].includes(scope)) fail('グラフの区分を確認してください。');
+          body = await toXLSX(entries, year, scope); type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+        }
         else if (format === 'json') { body = JSON.stringify({ app: 'my-money-book', version: 1, exportedAt: new Date().toISOString(), entries: all }, null, 2); type = 'application/json'; }
         else fail('CSV、Excel、JSONのいずれかを選んでください。');
         res.writeHead(200, { 'content-type': type, 'content-disposition': `attachment; filename="budget-${format === 'json' ? 'all-years' : year}.${format}"` }); return res.end(body);

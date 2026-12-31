@@ -52,8 +52,11 @@ test('Google OAuthの状態検証と新規シートへのRAW出力', async () =>
   assert.deepEqual(flow.verify(cookie, state), { year: 2026, scope: '事業・副業' });
   assert.throws(() => flow.verify(cookie, 'wrong')); assert.throws(() => flow.verify(cookie + 'x', state));
   assert.equal(await flow.exportSheet('code', 2026, businessRows(entries, 2026)), 'sheet_123');
-  assert.equal(calls.length, 3); assert.match(calls[2][0], /valueInputOption=RAW/);
+  assert.equal(calls.length, 6); assert.match(calls[2][0], /valueInputOption=RAW/);
   assert.equal(JSON.parse(calls[2][1].body).values.length, 3);
+  const charts = JSON.parse(calls[5][1].body).requests;
+  assert.equal(charts[0].addChart.chart.spec.basicChart.chartType, 'COLUMN');
+  assert.ok(charts[1].addChart.chart.spec.pieChart);
   assert.throws(() => makeGoogleFlow({ ...config, googleClientSecret: '' }).start(2026));
 });
 test('事業CSVとGoogle開始はログイン必須', async t => {

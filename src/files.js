@@ -2,12 +2,13 @@ import ExcelJS from 'exceljs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { CATEGORIES, validateEntry, validDate, fail, summarize } from './domain.js';
+import { chartData, addExcelCharts } from './charts.js';
 
 export const HEADERS = ['ID', '日付', '収支', 'カテゴリ', '金額', 'メモ', '用途', '税務科目', '事業割合', '相手先・病院', '受診者', '補填額', '取込元ID'];
 const values = e => [e.id, e.date, e.type === 'income' ? '収入' : '支出', e.category, e.amount, e.memo, e.purpose, e.taxCategory, e.businessRate, e.partner, e.patient, e.compensation, e.sourceKey];
 const safeCSV = v => '"' + String(typeof v === 'string' && /^[\s]*[=+@-]/.test(v) ? "'" + v : v ?? '').replace(/"/g, '""') + '"';
 export const toCSV = rows => '\uFEFF' + [HEADERS, ...rows.map(values)].map(r => r.map(safeCSV).join(',')).join('\r\n') + '\r\n';
-export async function toXLSX(entries, year) {
+export async function toXLSX(entries, year, scope = '個人') {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'わたしの家計簿';
   const data = wb.addWorksheet('帳簿明細');
@@ -35,7 +36,13 @@ export async function toXLSX(entries, year) {
     sheet.getRow(1).eachCell(c => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF236653' } }; c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; });
     sheet.eachRow((row, index) => { if (index > 1) row.height = 24; });
   }
-  return Buffer.from(await wb.xlsx.writeBuffer());
+  const charts = wb.addWorksheet('グラフ集計');
+  const chart = chartData(entries, year, scope);
+  charts.addRow(['月', '収入', '支出', '収支', '', '支出科目', '金額']);
+  for (let i = 0; i < Math.max(12, chart.categories.length); i++) charts.addRow([...(chart.monthly[i] || ['', '', '', '']), '', ...(chart.categories[i] || ['', ''])]);
+  charts.columns.forEach(c => { c.width = 18; });
+  const buffer = Buffer.from(await wb.xlsx.writeBuffer());
+  return addExcelCharts(buffer, wb.worksheets.length, chart);
 }
 
 export function parseCSV(text) {

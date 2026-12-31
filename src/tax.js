@@ -51,6 +51,25 @@ export function businessCSV(rows) {
   const cell = v => '"' + String(typeof v === 'string' && /^\s*[=+@-]/.test(v) ? "'" + v : v).replaceAll('"', '""') + '"';
   return '\uFEFF' + [TAX_HEADERS, ...rows].map(r => r.map(cell).join(',')).join('\r\n') + '\r\n';
 }
+export function sheetChartData(rows) {
+  const monthly = Array.from({ length: 12 }, (_, i) => [i + 1 + '月', 0, 0]);
+  const categories = new Map();
+  for (const r of rows) {
+    const month = Number(r[0].slice(5, 7)) - 1;
+    if (month >= 0 && month < 12) monthly[month][r[1] === '売上' ? 1 : 2] += r[7];
+    if (r[1] === '経費') categories.set(r[2], (categories.get(r[2]) || 0) + r[7]);
+  }
+  const groups = [...categories].sort((a, b) => b[1] - a[1]);
+  return { groups, values: [['月', '売上', '経費', '', '経費科目', '事業分参考額'], ...Array.from({ length: Math.max(12, groups.length) }, (_, i) => [...(monthly[i] || ['', '', '']), '', ...(groups[i] || ['', ''])])] };
+}
+export function googleChartRequests(sheetId, groupCount) {
+  const source = (col, end) => ({ sourceRange: { sources: [{ sheetId, startRowIndex: 0, endRowIndex: end, startColumnIndex: col, endColumnIndex: col + 1 }] } });
+  const position = row => ({ overlayPosition: { anchorCell: { sheetId, rowIndex: row, columnIndex: 7 }, widthPixels: 640, heightPixels: 330 } });
+  const requests = [{ addChart: { chart: { spec: { title: '月別 売上・経費', basicChart: { chartType: 'COLUMN', legendPosition: 'BOTTOM_LEGEND', headerCount: 1,
+    domains: [{ domain: source(0, 13) }], series: [1, 2].map(c => ({ series: source(c, 13), targetAxis: 'LEFT_AXIS' })) } }, position: position(0) } } }];
+  if (groupCount) requests.push({ addChart: { chart: { spec: { title: '経費の科目別内訳', pieChart: { legendPosition: 'RIGHT_LEGEND', domain: source(4, groupCount + 1), series: source(5, groupCount + 1) } }, position: position(18) } } });
+  return requests;
+}
 export function googleReady(config) {
   return !!(config.googleClientId && config.googleClientSecret && config.origin.startsWith('https://') && config.password);
 }
@@ -92,6 +111,13 @@ export function makeGoogleFlow(config, fetcher = fetch) {
     if (!/^[a-zA-Z0-9_-]+$/.test(file.id || '')) fail('作成したシートを確認できませんでした。', 502);
     await request(`https://sheets.googleapis.com/v4/spreadsheets/${file.id}/values/A1?valueInputOption=RAW`, {
       method: 'PUT', headers, body: JSON.stringify({ range: 'A1', majorDimension: 'ROWS', values: [TAX_HEADERS, ...rows] }) });
+    const batch = requests => request(`https://sheets.googleapis.com/v4/spreadsheets/${file.id}:batchUpdate`, { method: 'POST', headers, body: JSON.stringify({ requests }) });
+    const sheetId = 123456;
+    await batch([{ addSheet: { properties: { sheetId, title: 'グラフ集計' } } }]);
+    const chart = sheetChartData(rows);
+    await request(`https://sheets.googleapis.com/v4/spreadsheets/${file.id}/values/${encodeURIComponent("'グラフ集計'!A1")}?valueInputOption=RAW`, {
+      method: 'PUT', headers, body: JSON.stringify({ values: chart.values }) });
+    await batch(googleChartRequests(sheetId, chart.groups.length));
     return file.id;
   }
   return { start, verify, exportSheet };

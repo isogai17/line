@@ -143,9 +143,9 @@ test('CSVの引用符・改行・日本語と数式インジェクションを�
   const e = validateEntry(sample({ memo: '=HYPERLINK("test")' })); const csv = toCSV([e]); assert.match(csv, /'=HYPERLINK/);
   const rows = await parseImport({ name: 'book.csv', base64: Buffer.from(csv).toString('base64') }); assert.equal(rows.length, 1); assert.equal(rows[0].amount, 1200); assert.equal(rows[0].date, '2026-10-28');
 });
-test('Excel4シート・日付と数値型・事業割合0を保存し、二重取込しない', async () => {
+test('Excel5シート・日付と数値型・事業割合0を保存し、二重取込しない', async () => {
   const e = validateEntry(sample({ purpose: '事業・副業', businessRate: 0 })); const bytes = await toXLSX([e], 2026);
-  const wb = new ExcelJS.Workbook(); await wb.xlsx.load(bytes); assert.equal(wb.worksheets.length, 4); assert.equal(wb.getWorksheet('帳簿明細').getCell('E2').value, 1200); assert.ok(wb.getWorksheet('帳簿明細').getCell('B2').value instanceof Date);
+  const wb = new ExcelJS.Workbook(); await wb.xlsx.load(bytes); assert.equal(wb.worksheets.length, 5); assert.equal(wb.getWorksheet('帳簿明細').getCell('E2').value, 1200); assert.ok(wb.getWorksheet('帳簿明細').getCell('B2').value instanceof Date);
   assert.equal(wb.getWorksheet('事業副業資料').getCell('G2').value, 0);
   const rows = await parseImport({ name: 'book.xlsx', base64: bytes.toString('base64') }); assert.equal(rows.length, 1); assert.equal(rows[0].businessRate, 0); assert.equal(rows[0].error, '');
 });

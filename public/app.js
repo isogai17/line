@@ -196,6 +196,13 @@ function sumRows(rows) {
 function render() {
   const rows = state.entries.filter(e => e.purpose !== '法人' && e.date.startsWith(state.month));
   const s = sumRows(rows);
+  const months = Array.from({ length: 12 }, (_, i) => {
+    const key = state.month.slice(0, 4) + '-' + String(i + 1).padStart(2, '0');
+    return sumRows(state.entries.filter(e => e.purpose !== '法人' && e.date.startsWith(key)));
+  });
+  const max = Math.max(1, ...months.flatMap(m => [m.income, m.expense]));
+  $('#trend-chart').innerHTML = months.map((m, i) => `<div class="trend-month" title="${i+1}月 収入 ${yen(m.income)} 支出 ${yen(m.expense)}"><svg class="trend-bars" viewBox="0 0 40 100" preserveAspectRatio="none" aria-hidden="true"><rect x="3" y="${100 - m.income / max * 100}" width="15" height="${m.income / max * 100}" fill="#236653"/><rect x="22" y="${100 - m.expense / max * 100}" width="15" height="${m.expense / max * 100}" fill="#c47d51"/></svg><small>${i+1}月</small></div>`).join('');
+  $('#trend-table').innerHTML = months.map((m,i) => `<p class="small">${i+1}月 · 収入 ${yen(m.income)} / 支出 ${yen(m.expense)} / 収支 ${yen(m.balance)}</p>`).join('');
   for (const key of ['income', 'expense', 'balance']) $('#' + key).textContent = loaded ? yen(s[key]) : '—';
   $('#month-count').textContent = loaded ? `${rows.length}件の記録` : '未読み込み';
   $('#recent').innerHTML = rows.length ? rows.slice(0, 5).map(e => recordHTML(e, false)).join('') : '<div class="empty-list"><strong>最初のひとつを、記録してみましょう。</strong>金額とカテゴリを選ぶだけで始められます。<br><button class="text-button add-entry">＋ 記録をつける</button></div>';
@@ -333,7 +340,7 @@ async function download(format, button) {
   button.disabled = true; $('#tools-error').textContent = '';
   try {
     const year = Number($('#export-year').value); if (!Number.isInteger(year) || year < 1900 || year > 2199) throw new Error('対象年を正しく入力してください。');
-    const res = await fetch(`/api/export?format=${format}&year=${year}`, { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(60000) });
+    const res = await fetch(`/api/export?format=${format}&year=${year}&scope=${encodeURIComponent($('#chart-scope').value)}`, { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(60000) });
     if (!res.ok) { const body = await res.json(); throw new Error(body.error || '出力できませんでした。'); }
     const blob = await res.blob(), url = URL.createObjectURL(blob), link = document.createElement('a');
     link.href = url; link.download = `家計簿_${format === 'json' ? '全期間バックアップ' : year}.${format}`; document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
