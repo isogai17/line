@@ -3,8 +3,18 @@ import { fail } from './domain.js';
 
 export const BUSINESS_ACCOUNTS = {
   sale: ['売上高', '雑収入', 'その他収入'],
-  cost: ['仕入高', '外注工賃', '租税公課', '荷造運賃', '水道光熱費', '旅費交通費', '通信費', '広告宣伝費', '接待交際費', '消耗品費', '修繕費', '支払手数料', '地代家賃', '雑費'],
+  cost: ['仕入高', '外注工賃', '租税公課', '荷造運賃', '水道光熱費', '旅費交通費', '通信費', '広告宣伝費', '接待交際費', '消耗品費', '修繕費', '支払手数料', '地代家賃', '損害保険料', '新聞図書費', '会議費', '減価償却費', '給料賃金', '利子割引料', '雑費'],
 };
+export function expenseSummary(entries, year) {
+  const rows = entries.filter(e => !e.deleted && e.purpose === '事業・副業' && e.type === 'expense' && e.date.startsWith(year + '-'));
+  const groups = new Map();
+  for (const e of rows) {
+    const name = e.taxCategory?.trim() || '要確認';
+    const group = groups.get(name) || { name, count: 0, amount: 0 };
+    group.count++; group.amount += Math.round(e.amount * (e.businessRate ?? 100) / 100); groups.set(name, group);
+  }
+  return { rows, groups: [...groups.values()].sort((a, b) => (a.name === '要確認' ? -1 : b.name === '要確認' ? 1 : b.amount - a.amount)) };
+}
 export function businessRows(entries, year) {
   return entries.filter(e => !e.deleted && e.purpose === '事業・副業' && e.date.startsWith(year + '-'))
     .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id))

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { CATEGORIES, PURPOSES, validateEntry, summarize, fail, entryHash } from './domain.js';
 import { toCSV, toXLSX, parseImport } from './files.js';
-import { BUSINESS_ACCOUNTS, businessRows, businessCSV, googleReady, makeGoogleFlow } from './tax.js';
+import { BUSINESS_ACCOUNTS, businessRows, businessCSV, expenseSummary, googleReady, makeGoogleFlow } from './tax.js';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
@@ -115,6 +115,12 @@ export function createApp({ store = null, password = '', origin = '', localOnly 
         if (!Number.isInteger(year) || year < 1900 || year > 2199) fail('対象年を選んでください。');
         const body = businessCSV(businessRows(await store.list(), year));
         res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="business-${year}.csv"` }); return res.end(body);
+      }
+      if (req.method === 'GET' && path === '/api/tax-expenses') {
+        const year = Number(url.searchParams.get('year'));
+        if (!Number.isInteger(year) || year < 1900 || year > 2199) fail('対象年を選んでください。');
+        const { rows, groups } = expenseSummary(await store.list(), year);
+        return send(res, 200, { rows, groups });
       }
       if (req.method === 'GET' && path === '/api/summary') {
         const month = url.searchParams.get('month'); if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month || '')) fail('対象月を選んでください。');

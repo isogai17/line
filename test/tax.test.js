@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { businessRows, businessCSV, makeGoogleFlow } from '../src/tax.js';
+import { businessRows, businessCSV, expenseSummary, makeGoogleFlow } from '../src/tax.js';
 import { createApp } from '../src/app.js';
 import { createStore } from '../src/store.js';
 
@@ -17,6 +17,11 @@ test('事業分のみ年で抽出し、按分とCSV数式対策を適用', () =>
   const rows = businessRows(entries, 2026);
   assert.equal(rows.length, 2); assert.equal(rows[0][7], 10000); assert.equal(rows[1][7], 2000);
   assert.match(businessCSV(rows), /"'=1\+1"/);
+});
+test('経費を年・科目別に集計し、未分類を要確認にする', () => {
+  const result = expenseSummary([...entries, { id: 'f', date: '2026-02-01', type: 'expense', purpose: '事業・副業', amount: 1000 }], 2026);
+  assert.equal(result.rows.length, 2);
+  assert.deepEqual(result.groups.map(g => [g.name, g.amount]), [['要確認', 1000], ['通信費', 2000]]);
 });
 test('Google OAuthの状態検証と新規シートへのRAW出力', async () => {
   const calls = [];

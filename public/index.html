@@ -70,6 +70,12 @@
             <p class="small muted">売上は原則として取引が成立した日など、適切な計上日を入力してください。入金日とは異なる場合があります。</p>
             <p id="business-error" class="error" role="alert"></p><div class="form-actions"><button id="business-save" class="primary" type="submit">帳簿に保存する</button></div>
           </form>
+          <section class="panel tax-review"><div class="section-title"><h2>経費を科目別に整理</h2></div>
+            <p class="muted">事業・副業の支出を年別に確認できます。科目が空欄の記録は「要確認」にまとめます。</p>
+            <div class="review-controls"><label for="review-year">対象年</label><input id="review-year" type="number" min="1900" max="2199" step="1"><button id="review-load" class="secondary">一覧を更新</button></div>
+            <p id="review-status" class="small muted" role="status"></p><ul id="review-groups" class="review-groups"></ul>
+            <div id="review-rows"></div><p id="review-error" class="error" role="alert"></p>
+          </section>
         </section>
         <section id="history-view" class="view" hidden>
           <div class="page-heading"><div><p class="eyebrow">YOUR RECORDS</p><h1>お金の記録</h1><p class="muted">気づいたときに見直せる、いつもの帳簿。</p></div><button class="primary add-entry">＋ 記録をつける</button></div>

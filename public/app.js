@@ -29,6 +29,7 @@ function showView(view, focus = true) {
   $$('[data-view]').forEach(el => { const active = el.dataset.view === view; el.classList.toggle('active', active); if (active) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current'); });
   $('#page-label').textContent = { overview: 'ホーム', entry: 'かんたん入力', tax: '売上・経費', history: '記録を見る', tools: '取込・出力' }[view];
   if (view === 'history') renderHistory();
+  if (view === 'tax' && state.config?.ready) loadReview();
   if (focus) { window.scrollTo({ top: 0, behavior: 'instant' }); if (view === 'entry') $('#amount').focus({ preventScroll: true }); else if (view === 'tax') $('#business-amount').focus({ preventScroll: true }); else $('#main').focus({ preventScroll: true }); }
 }
 function businessType() { return $('#business-form input[name=business-type]:checked').value; }
@@ -39,6 +40,48 @@ function businessAccounts() {
   $('#business-rate-input').disabled = type === 'sale';
 }
 let businessID = crypto.randomUUID(), businessPending = false;
+let reviewRows = [], reviewFilter = '', reviewRequest = 0;
+async function loadReview() {
+  const request = ++reviewRequest, year = Number($('#review-year').value);
+  $('#review-error').textContent = '';
+  if (!Number.isInteger(year) || year < 1900 || year > 2199) { $('#review-error').textContent = '対象年を正しく入力してください。'; return; }
+  $('#review-status').textContent = '読み込み中…';
+  try {
+    const { rows, groups } = await api('/api/tax-expenses?year=' + year);
+    if (request !== reviewRequest) return;
+    reviewRows = rows; reviewFilter = '';
+    $('#review-status').textContent = rows.length + '件・事業分参考額 ' + yen(groups.reduce((sum, g) => sum + g.amount, 0));
+    $('#review-groups').innerHTML = groups.map(g => `<li><button class="secondary" data-review-group="${esc(g.name)}">${esc(g.name)} · ${g.count}件 · ${yen(g.amount)}</button></li>`).join('');
+    renderReview();
+  } catch (error) { if (request === reviewRequest) { $('#review-status').textContent = ''; $('#review-error').textContent = error.message; } }
+}
+function renderReview() {
+  const rows = reviewRows.filter(e => !reviewFilter || (e.taxCategory?.trim() || '要確認') === reviewFilter);
+  $('#review-rows').innerHTML = (reviewFilter ? '<button class="text-button" data-review-all>全科目を表示</button>' : '') +
+    rows.map(e => `<div class="review-row" data-review-id="${esc(e.id)}"><div><strong>${esc(e.date)} · ${esc(e.memo || e.partner || '支出')}</strong><small>${yen(e.amount)} · 事業割合 ${e.businessRate ?? 100}%</small></div>
+      <label>科目<select data-review-account>${[...new Set(['要確認', ...state.config.businessAccounts.cost, ...(e.taxCategory ? [e.taxCategory] : [])])].map(a => `<option value="${esc(a)}" ${a === (e.taxCategory || '要確認') ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select></label>
+      <button class="secondary" data-review-save>科目を保存</button></div>`).join('') || '<p class="small muted">該当する経費はありません。</p>';
+}
+$('#review-load').addEventListener('click', loadReview);
+$('#review-year').addEventListener('change', loadReview);
+$('#review-groups').addEventListener('click', event => {
+  const button = event.target.closest('[data-review-group]'); if (!button) return;
+  reviewFilter = button.dataset.reviewGroup; renderReview();
+});
+$('#review-rows').addEventListener('click', async event => {
+  if (event.target.closest('[data-review-all]')) { reviewFilter = ''; renderReview(); return; }
+  const button = event.target.closest('[data-review-save]'); if (!button) return;
+  const row = button.closest('[data-review-id]'), entry = reviewRows.find(e => e.id === row.dataset.reviewId);
+  if (!entry) return;
+  button.disabled = true; $('#review-error').textContent = '';
+  try {
+    const selected = row.querySelector('[data-review-account]').value;
+    const { entry: saved } = await api('/api/entries/' + entry.id, { method: 'PUT', body: { ...entry, taxCategory: selected === '要確認' ? '' : selected } });
+    state.entries = state.entries.map(e => e.id === saved.id ? saved : e); render();
+    await loadReview(); toast('科目を保存しました。');
+  } catch (error) { $('#review-error').textContent = error.message; }
+  finally { button.disabled = false; }
+});
 $('#business-form').addEventListener('submit', async event => {
   event.preventDefault(); if (businessPending || !state.config?.ready) return;
   businessPending = true; $('#business-save').disabled = true; $('#business-error').textContent = '';
@@ -52,6 +95,7 @@ $('#business-form').addEventListener('submit', async event => {
     state.entries = [saved, ...state.entries.filter(e => e.id !== saved.id)]; loaded = true;
     businessID = crypto.randomUUID(); $('#business-amount').value = ''; $('#business-partner').value = ''; $('#business-memo').value = ''; businessAccounts();
     render(); toast('事業帳簿に保存しました。'); $('#business-amount').focus();
+    if (sale === false) await loadReview();
   } catch (error) { $('#business-error').textContent = error.message; }
   finally { businessPending = false; $('#business-save').disabled = !state.config.ready; }
 });
@@ -314,6 +358,7 @@ async function boot() {
   $('#save-entry').disabled = !state.config.ready;
   $('#business-save').disabled = !state.config.ready; $('#tax-csv').disabled = !state.config.ready;
   $('#business-date').value = today(); businessAccounts();
+  $('#review-year').value = today().slice(0, 4);
   for (const button of [$('#preview-file'), $('#preview-text'), $('#preview-bank'), $('#preview-image'), ...$$('[data-export]')]) button.disabled = !state.config.ready;
   $('#save-help').textContent = state.config.storage === 'cloud' ? 'クラウドへの保存完了後、ほかの端末でも確認できます。' : 'このPCのデータベースへ保存します。';
   $('#export-year').value = today().slice(0, 4); resetEntry(); showView(state.view, false); googleResult();
