@@ -23,6 +23,7 @@ export function readConfig(env = process.env) {
     if (!['postgres:', 'postgresql:'].includes(db.protocol)) throw new Error('DATABASE_URLはPostgreSQLの接続先を指定してください。');
   }
   return { port, host, localOnly, password, origin, databaseUrl,
+    googleClientId: env.GOOGLE_CLIENT_ID?.trim() || '', googleClientSecret: env.GOOGLE_CLIENT_SECRET?.trim() || '',
     sqlitePath: localOnly ? resolve(env.SQLITE_PATH || 'data/budget.sqlite') : '',
     setupRequired: !localOnly && !databaseUrl };
 }

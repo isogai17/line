@@ -23,13 +23,71 @@ async function api(path, { method = 'GET', body } = {}) {
 }
 function showLogin() { $('#shell').hidden = true; $('#login-screen').hidden = false; $('#password').focus(); }
 function showView(view, focus = true) {
-  if (!['overview', 'entry', 'history', 'tools'].includes(view)) view = 'overview';
+  if (!['overview', 'entry', 'tax', 'history', 'tools'].includes(view)) view = 'overview';
   state.view = view;
   $$('.view').forEach(el => { el.hidden = el.id !== `${view}-view`; });
   $$('[data-view]').forEach(el => { const active = el.dataset.view === view; el.classList.toggle('active', active); if (active) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current'); });
-  $('#page-label').textContent = { overview: 'ホーム', entry: 'かんたん入力', history: '記録を見る', tools: '取込・出力' }[view];
+  $('#page-label').textContent = { overview: 'ホーム', entry: 'かんたん入力', tax: '売上・経費', history: '記録を見る', tools: '取込・出力' }[view];
   if (view === 'history') renderHistory();
-  if (focus) { window.scrollTo({ top: 0, behavior: 'instant' }); if (view === 'entry') $('#amount').focus({ preventScroll: true }); else $('#main').focus({ preventScroll: true }); }
+  if (focus) { window.scrollTo({ top: 0, behavior: 'instant' }); if (view === 'entry') $('#amount').focus({ preventScroll: true }); else if (view === 'tax') $('#business-amount').focus({ preventScroll: true }); else $('#main').focus({ preventScroll: true }); }
+}
+function businessType() { return $('#business-form input[name=business-type]:checked').value; }
+function businessAccounts() {
+  const type = businessType();
+  $('#business-account').replaceChildren(...(state.config?.businessAccounts?.[type] || []).map(a => new Option(a, a)));
+  $('#business-custom').value = ''; $('#business-rate-input').value = '100';
+  $('#business-rate-input').disabled = type === 'sale';
+}
+let businessID = crypto.randomUUID(), businessPending = false;
+$('#business-form').addEventListener('submit', async event => {
+  event.preventDefault(); if (businessPending || !state.config?.ready) return;
+  businessPending = true; $('#business-save').disabled = true; $('#business-error').textContent = '';
+  try {
+    const sale = businessType() === 'sale', account = $('#business-custom').value.trim() || $('#business-account').value;
+    const amount = Number($('#business-amount').value.normalize('NFKC').replaceAll(',', ''));
+    const entry = { id: businessID, type: sale ? 'income' : 'expense', date: $('#business-date').value, amount,
+      category: sale ? '事業売上' : 'その他', purpose: '事業・副業', taxCategory: account,
+      businessRate: sale ? 100 : Number($('#business-rate-input').value), partner: $('#business-partner').value.trim(), memo: $('#business-memo').value.trim() };
+    const { entry: saved } = await api('/api/entries', { method: 'POST', body: entry });
+    state.entries = [saved, ...state.entries.filter(e => e.id !== saved.id)]; loaded = true;
+    businessID = crypto.randomUUID(); $('#business-amount').value = ''; $('#business-partner').value = ''; $('#business-memo').value = ''; businessAccounts();
+    render(); toast('事業帳簿に保存しました。'); $('#business-amount').focus();
+  } catch (error) { $('#business-error').textContent = error.message; }
+  finally { businessPending = false; $('#business-save').disabled = !state.config.ready; }
+});
+$$('#business-form input[name=business-type]').forEach(el => el.addEventListener('change', businessAccounts));
+function exportYear() {
+  const year = Number($('#export-year').value);
+  if (!Number.isInteger(year) || year < 1900 || year > 2199) throw new Error('対象年を正しく入力してください。');
+  return year;
+}
+$('#tax-csv').addEventListener('click', async () => {
+  try {
+    const year = exportYear(), res = await fetch('/api/tax-export?year=' + year, { credentials: 'same-origin', cache: 'no-store' });
+    if (!res.ok) throw new Error('事業帳簿を出力できませんでした。');
+    const url = URL.createObjectURL(await res.blob()), a = document.createElement('a'); a.href = url; a.download = '事業帳簿_' + year + '.csv'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+    toast('事業帳簿CSVを出力しました。');
+  } catch (error) { $('#google-status').textContent = error.message; }
+});
+$('#google-export').addEventListener('click', async () => {
+  const button = $('#google-export'); button.disabled = true;
+  try {
+    const year = exportYear();
+    if (!state.config.googleReady) throw new Error('Google連携は未設定です。事業帳簿CSVを出力してGoogleにインポートできます。');
+    if (!confirm(year + '年の事業帳簿をGoogleに送信し、新しいシートを作成します。よろしいですか？')) return;
+    const { url } = await api('/api/google/start', { method: 'POST', body: { year } }); location.assign(url);
+  } catch (error) { $('#google-status').textContent = error.message; }
+  finally { button.disabled = false; }
+});
+function googleResult() {
+  const match = location.hash.match(/^#google-success-([a-zA-Z0-9_-]+)$/);
+  if (match) {
+    showView('tools', false); const link = document.createElement('a'); link.href = 'https://docs.google.com/spreadsheets/d/' + match[1] + '/edit';
+    link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = '作成したGoogleスプレッドシートを開く ↗';
+    $('#google-status').replaceChildren(link); history.replaceState(null, '', location.pathname);
+  } else if (location.hash === '#google-failed') {
+    showView('tools', false); $('#google-status').textContent = 'Googleへの出力を完了できませんでした。許可と設定を確認してください。'; history.replaceState(null, '', location.pathname);
+  }
 }
 async function load() {
   if (!state.config?.ready) return;
@@ -254,9 +312,11 @@ async function boot() {
   $('#privacy-label').textContent = state.config.authRequired ? 'パスワードで保護' : 'ローカル確認用・認証なし';
   $('#setup-banner').hidden = state.config.ready; $('#local-banner').hidden = state.config.storage !== 'local';
   $('#save-entry').disabled = !state.config.ready;
+  $('#business-save').disabled = !state.config.ready; $('#tax-csv').disabled = !state.config.ready;
+  $('#business-date').value = today(); businessAccounts();
   for (const button of [$('#preview-file'), $('#preview-text'), $('#preview-bank'), $('#preview-image'), ...$$('[data-export]')]) button.disabled = !state.config.ready;
   $('#save-help').textContent = state.config.storage === 'cloud' ? 'クラウドへの保存完了後、ほかの端末でも確認できます。' : 'このPCのデータベースへ保存します。';
-  $('#export-year').value = today().slice(0, 4); resetEntry(); showView(state.view, false);
+  $('#export-year').value = today().slice(0, 4); resetEntry(); showView(state.view, false); googleResult();
   if (state.config.ready) await load(); else { connection('保存先の設定待ち', true); render(); }
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 }

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { CATEGORIES, PURPOSES, validateEntry, summarize, fail, entryHash } from './domain.js';
 import { toCSV, toXLSX, parseImport } from './files.js';
+import { BUSINESS_ACCOUNTS, businessRows, businessCSV, googleReady, makeGoogleFlow } from './tax.js';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
@@ -29,7 +30,10 @@ async function readJson(req, limit = 32768) {
   });
   try { return JSON.parse(raw.toString('utf8')); } catch { fail('入力を読み取れませんでした。'); }
 }
-export function createApp({ store = null, password = '', origin = '', localOnly = true, now = Date.now, logger = console } = {}) {
+export function createApp({ store = null, password = '', origin = '', localOnly = true, googleClientId = '', googleClientSecret = '', googleFetch = fetch, now = Date.now, logger = console } = {}) {
+  const googleConfig = { password, origin, googleClientId, googleClientSecret };
+  const google = makeGoogleFlow(googleConfig, googleFetch);
+  const oauthCookie = (res, value, age = 600) => res.setHeader('set-cookie', `money_google=${value}; HttpOnly; Secure; SameSite=Lax; Path=/google/callback; Max-Age=${age}`);
   const sessions = new Map(); const passwordHash = hash(password); let loginTimes = [], writeTimes = []; let busyImport = false, busyCommit = false;
   const authTag = createHmac('sha256', passwordHash).update('money-auth-v1').digest('hex');
   const token = req => req.headers.cookie?.split(';').map(x => x.trim()).find(x => x.startsWith('money_session='))?.slice(14);
@@ -62,7 +66,21 @@ export function createApp({ store = null, password = '', origin = '', localOnly 
       }
       if (req.method === 'GET' && path === '/api/config') return send(res, 200, {
         authenticated: await authenticated(req), authRequired: !!password, ready: !!store, storage: store?.mode || 'unconfigured', categories: CATEGORIES, purposes: PURPOSES,
+        businessAccounts: BUSINESS_ACCOUNTS, googleReady: googleReady(googleConfig),
       });
+      if (req.method === 'GET' && path === '/google/callback') {
+        const cookie = req.headers.cookie?.split(';').map(x => x.trim()).find(x => x.startsWith('money_google='))?.slice(13);
+        oauthCookie(res, '', 0);
+        try {
+          const year = google.verify(cookie, url.searchParams.get('state'));
+          const code = url.searchParams.get('code');
+          if (!code || !store) throw new Error('Google authorization cancelled');
+          const id = await google.exportSheet(code, year, businessRows(await store.list(), year));
+          res.writeHead(303, { location: '/#google-success-' + id }); return res.end();
+        } catch {
+          res.writeHead(303, { location: '/#google-failed' }); return res.end();
+        }
+      }
       if (!['GET', 'POST', 'PUT', 'DELETE'].includes(req.method)) return send(res, 405, { error: 'この操作には対応していません。' });
       if (req.method !== 'GET') {
         if (req.headers.origin !== (origin || url.origin) || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) return send(res, 403, { error: 'アプリの画面から操作してください。' });
@@ -88,6 +106,16 @@ export function createApp({ store = null, password = '', origin = '', localOnly 
         writeTimes.push(now());
       }
       if (req.method === 'GET' && path === '/api/entries') return send(res, 200, { entries: await store.list({ deleted: url.searchParams.get('trash') === '1' }) });
+      if (req.method === 'POST' && path === '/api/google/start') {
+        const { year } = await readJson(req); const flow = google.start(year);
+        oauthCookie(res, flow.cookie); return send(res, 200, { url: flow.url });
+      }
+      if (req.method === 'GET' && path === '/api/tax-export') {
+        const year = Number(url.searchParams.get('year'));
+        if (!Number.isInteger(year) || year < 1900 || year > 2199) fail('対象年を選んでください。');
+        const body = businessCSV(businessRows(await store.list(), year));
+        res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="business-${year}.csv"` }); return res.end(body);
+      }
       if (req.method === 'GET' && path === '/api/summary') {
         const month = url.searchParams.get('month'); if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month || '')) fail('対象月を選んでください。');
         return send(res, 200, summarize(await store.list(), month));
